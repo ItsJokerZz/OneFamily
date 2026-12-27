@@ -269,6 +269,10 @@ static int load_prx(const char *name, int *out_h) {
 
     // 1. Try full system library path
     snprintf(path, sizeof(path), "/system/common/lib/%s", name);
+    if (daemon_kernel_load_module(path, &h) == 0) {
+        *out_h = h;
+        return 0;
+    }
     if (daemon_sys_load_prx(path, &h) >= 0 && h != 0) {
         *out_h = h;
         return 0;
@@ -283,8 +287,24 @@ static int load_prx(const char *name, int *out_h) {
     return -1;
 }
 
+static void load_dependencies(void) {
+    static const char *const names[] = {"libSceIpmi.sprx", "libSceRegMgr.sprx"};
+    static bool loaded = false;
+
+    if (loaded) return;
+    loaded = true;
+
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        int handle = 0;
+        if (load_prx(names[i], &handle) < 0) {
+            daemon_log(LOG_LEVEL_WARN, "Failed to load %s", names[i]);
+        }
+    }
+}
+
 static void init_user_service(void) {
     if (g_hUserService == 0) {
+        load_dependencies();
         if (load_prx("libSceUserService.sprx", &g_hUserService) == 0 && g_hUserService != 0) {
             daemon_log(LOG_LEVEL_INFO, "libSceUserService.sprx loaded successfully (handle=0x%X)", g_hUserService);
             daemon_sys_dlsym(g_hUserService, "sceUserServiceInitialize", (void**)&p_sceUserServiceInitialize);
@@ -724,6 +744,8 @@ void vpad_check_user_rebind(ConfigMode mode) {
 }
 
 static int vpad_ensure_subsystem(void) {
+    load_dependencies();
+
     // 1. Mandatory: libSceMbus must be loaded prior to libScePad
     if (g_hMbus == 0) {
         if (load_prx("libSceMbus.sprx", &g_hMbus) < 0) {

@@ -213,6 +213,23 @@ int daemon_kernel_get_handle(void) {
     return s_hKernel;
 }
 
+int daemon_kernel_load_module(const char *path, int *out_handle) {
+    static int (*p_load_start)(const char *, size_t, const void *, uint32_t, void *, int *) = NULL;
+
+    int kernel = daemon_kernel_get_handle();
+    if (!p_load_start && kernel != 0) {
+        daemon_sys_dlsym(kernel, "sceKernelLoadStartModule", (void**)&p_load_start);
+    }
+    if (!p_load_start) return -1;
+
+    int started = 0;
+    int handle = p_load_start(path, 0, NULL, 0, NULL, &started);
+    daemon_log(LOG_LEVEL_INFO, "sceKernelLoadStartModule(%s) = 0x%X (start result 0x%X)", path, handle, started);
+    if (handle <= 0) return -1;
+    if (out_handle) *out_handle = handle;
+    return 0;
+}
+
 int daemon_kernel_notify(const char *message) {
     daemon_kernel_init();
     if (!p_send_notif || !message) return -1;
