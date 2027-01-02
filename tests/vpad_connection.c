@@ -1,5 +1,6 @@
 // Linux host test for the virtual pads next to other controllers (Issues #152, #157): scePadSetConnection is used only
-// for a lone pad. The system libraries are replaced; what the PS4 does with the calls can be seen only on a console.
+// in Merge mode, to connect a lone pad. The system libraries are replaced; what the PS4 does with the calls can be seen
+// only on a console.
 #include <assert.h>
 #include <stdarg.h>
 #include "../daemon/src/vpad.c"
@@ -23,10 +24,9 @@ int daemon_sys_dlsym(int h, const char *n, void **o) { return -1; }
 
 // One controller for each user: 0 = none, 1 = original DualShock 4, 2 = virtual pad
 static struct { int kind, late; } user[4];
-static int users, opened, connects, disconnects, added, binds, list_rc, open_rc;
+static int users, opened, connects, disconnects, added, deleted, binds, list_rc, open_rc, list_empty;
 static unsigned gone; // users who logged out, by number
-static int warm_up, warm_rc;
-static int login_list(SceUserServiceLoginUserIdList *l) { int n = 0; if (warm_up > 0) { warm_up--; memset(l, 0, sizeof *l); return warm_rc; } for (int i = 0; i < 4; i++) l->userId[i] = -1; for (int i = 0; i < users; i++) if (!(gone >> i & 1)) l->userId[n++] = 0x10000001 + i; return list_rc; }
+static int login_list(SceUserServiceLoginUserIdList *l) { int n = 0; if (list_empty) { memset(l, 0, sizeof *l); return 0; } for (int i = 0; i < 4; i++) l->userId[i] = -1; for (int i = 0; i < users; i++) if (!(gone >> i & 1)) l->userId[n++] = 0x10000001 + i; return list_rc; }
 static int32_t get_handle(int32_t u, uint32_t t, uint32_t i) { return -1; }
 static int32_t pad_open(int32_t u, int32_t t, int32_t i, void *p) { if (open_rc) return open_rc; opened++; return 0x100 + (u - 0x10000001); }
 static int32_t pad_close(int32_t h) { opened--; return 0; }
@@ -36,14 +36,14 @@ static int32_t read_state(int32_t h, void *p) { int u = h - 0x100; assert(u >= 0
     if (virtual_of[u] >= 0) *(OrbisPadData *)p = inserted[virtual_of[u] % 8]; else { OrbisPadData *d = p; d->leftStick.x = 127 + now / 3000 % 3; d->leftStick.y = 128; d->rightStick.x = 126 + now / 7000 % 4; d->rightStick.y = 129; }
     ((OrbisPadData *)p)->connected = user[u].kind != 0; return 0; }
 static int add_device(const ScePadVirtualDeviceParam *p, int *h) { *h = 0x6030D + 0x60000 * added++; return 0; }
-static int delete_device(int h) { return 0; }
+static int delete_device(int h) { deleted++; return 0; }
 static int insert_data(int h, const void *d) { inserted[(h - 0x6030D) / 0x60000 % 8] = *(const OrbisPadData *)d; return 0; }
 static int set_connection(int h, int on) { if (on) connects++; else disconnects++; return 0; }
 static int bind_user(int d, int32_t u) { binds++; return 0; }
 static int log_has(const char *t) { return strstr(all_log, t) != NULL; }
 
 static void start(int mode, int logged_in, int first, int second) {
-    memset(g_slots, 0, sizeof g_slots); memset(user, 0, sizeof user); all_log[0] = 0; connects = disconnects = binds = list_rc = open_rc = 0;
+    memset(g_slots, 0, sizeof g_slots); memset(user, 0, sizeof user); all_log[0] = 0; connects = disconnects = binds = list_rc = open_rc = list_empty = 0;
     s_last_login_count = -1; g_daemon_config.mode = mode; users = logged_in; user[0].kind = first; user[1].kind = second; now += 5000000;
 }
 static unsigned off; // the virtual pads that were to be turned off
@@ -66,38 +66,34 @@ int main(void) {
     p_scePadReadState = read_state; p_scePadVirtualDeviceAddDevice = add_device; p_scePadVirtualDeviceDeleteDevice = delete_device; p_scePadVirtualDeviceInsertData = insert_data;
     p_scePadSetConnection = set_connection; p_sceMbusBindDeviceWithUserId = bind_user;
 
-    // Alone: as before
-    start(CONFIG_MODE_AUTO, 1, 0, 0); int a = open_pad(1); assert(connects == 1 && log_has("Users: 1 logged in (0x00000000), 0 with a connected controller (0x00000000)")); user[0].kind = 2; vpad_slot_close(a); assert(disconnects == 1);
-    // Nobody logged in yet, or the list cannot be read: as before
-    start(CONFIG_MODE_AUTO, 0, 0, 0); a = open_pad(1); assert(connects == 1); vpad_slot_close(a); assert(disconnects == 1);
-    start(CONFIG_MODE_AUTO, 1, 1, 0); list_rc = -1; a = open_pad(1); assert(connects == 1); vpad_slot_close(a);
-    start(CONFIG_MODE_AUTO, 1, 1, 0); open_rc = -1; a = open_pad(1); assert(connects == 1); vpad_slot_close(a);
-
-    // Issue #157: a DualShock 4 is player 1, the DualSense joins and leaves
-    start(CONFIG_MODE_AUTO, 1, 1, 0); a = open_pad(1); assert(!connects && log_has("skipped: another controller is connected"));
-    users = 2; user[1].kind = 2; vpad_slot_close(a); assert(!disconnects && !opened);
-    start(CONFIG_MODE_AUTO, 2, 0, 1); a = open_pad(1); assert(!connects); vpad_slot_close(a); assert(!disconnects);       // it is player 2
-    start(CONFIG_MODE_AUTO, 1, 1, 0); user[0].late = 2; a = open_pad(1); assert(!connects); vpad_slot_close(a);            // its first states are empty
-    start(CONFIG_MODE_SECONDARY, 2, 1, 0); a = open_pad(1); assert(!connects && binds == 1); vpad_slot_close(a);
-    // The DualShock 4 joins later: the DualSense must not silence it when it leaves
-    start(CONFIG_MODE_AUTO, 1, 0, 0); a = open_pad(1); assert(connects == 1); users = 2; user[0].kind = 2; user[1].kind = 1; vpad_slot_close(a); assert(!disconnects);
-    // Merge mode replaces the controller of the first user: as before
-    start(CONFIG_MODE_MERGE, 1, 1, 0); a = open_pad(1); assert(connects == 1 && binds == 1); vpad_slot_close(a); assert(disconnects == 1);
-
-    // The user service was just started by OneFamily: its list is empty, or an error, for a moment (Issue #157)
-    for (int error = 0; error < 2; error++) {
-        start(CONFIG_MODE_AUTO, 1, 1, 0); warm_up = 3; warm_rc = error ? -1 : 0; a = -1; now += 5000000; s_user_service_us = now;
-        assert(!vpad_slot_open_dev(VPAD_SOURCE_BT, 1, &a) && !warm_up && !connects); vpad_slot_close(a);
+    int a = -1, b;
+    // Issue #157: a DualShock 4 is there and the DualSense joins, plays and leaves. The call would silence the DualShock 4,
+    // so it is never made, also when the PS4 does not tell who is logged in or what they use: no answer, an empty list
+    // (nexHEN, FW 11.00), a controller that cannot be opened, or one that is not connected in its first states
+    enum { KNOWN, LIST_ERROR, LIST_EMPTY, OPEN_ERROR, LATE, ANSWERS };
+    for (int mode = 0; mode < 2; mode++) for (int answer = 0; answer < ANSWERS; answer++) for (int logged_in = 0; logged_in < 3; logged_in++) for (int kinds = 0; kinds < 4; kinds++) {
+        start(mode ? CONFIG_MODE_SECONDARY : CONFIG_MODE_AUTO, logged_in, kinds & 1, kinds >> 1);
+        if (answer == LIST_ERROR) list_rc = -1;
+        if (answer == LIST_EMPTY) list_empty = 1;
+        if (answer == OPEN_ERROR) open_rc = -1;
+        if (answer == LATE) user[0].late = user[1].late = 2;
+        int pads = added, gone_pads = deleted;
+        a = open_pad(1); assert(added == pads + 1);
+        play(5); vpad_slot_close(a);
+        assert(!connects && !disconnects && deleted == gone_pads + 1 && !opened && !log_has("scePadSetConnection"));
     }
-    start(CONFIG_MODE_AUTO, 0, 0, 0); now += 5000000; s_user_service_us = now; uint64_t before = now; assert(!vpad_slot_open_dev(VPAD_SOURCE_BT, 1, &a) && connects == 1 && now - before < 300000); vpad_slot_close(a);
-    s_user_service_us = 0;
+    // The DualShock 4 joins later, and nobody ever chose a user for the DualSense
+    start(CONFIG_MODE_AUTO, 1, 0, 0); a = open_pad(1); user[0].kind = 1; vpad_slot_close(a); assert(!connects && !disconnects);
+    // Merge mode takes the place of the first user's controller. It gives it back without silencing who stays
+    start(CONFIG_MODE_MERGE, 1, 1, 0); a = open_pad(1); assert(connects == 1 && binds == 1); vpad_slot_close(a); assert(!disconnects);
+    start(CONFIG_MODE_MERGE, 1, 1, 0); a = open_pad(1); b = open_pad(2); assert(connects == 1 && a != b); vpad_slot_close(a); vpad_slot_close(b); assert(!disconnects);
 
     // Issue #152: several virtual pads
-    start(CONFIG_MODE_AUTO, 1, 0, 0); a = open_pad(1); int b = open_pad(2); assert(connects == 1 && a != b && log_has("another virtual pad is active"));
-    vpad_slot_close(a); assert(!disconnects); user[0].kind = 2; vpad_slot_close(b); assert(disconnects == 1);
+    start(CONFIG_MODE_AUTO, 1, 0, 0); a = open_pad(1); b = open_pad(2); assert(!connects && a != b && g_slots[a].active && g_slots[b].active);
+    vpad_slot_close(a); assert(!disconnects && g_slots[b].active); vpad_slot_close(b); assert(!disconnects);
 
     // A user logs in or out: in AUTO mode OneFamily never presses PS by itself (Issue #101)
-    start(CONFIG_MODE_AUTO, 1, 0, 0); a = open_pad(1); vpad_check_user_rebind(CONFIG_MODE_AUTO); users = 0; vpad_check_user_rebind(CONFIG_MODE_AUTO); assert(connects == 1 && !g_slots[a].ps_pulse_active);
+    start(CONFIG_MODE_AUTO, 1, 0, 0); a = open_pad(1); vpad_check_user_rebind(CONFIG_MODE_AUTO); users = 0; vpad_check_user_rebind(CONFIG_MODE_AUTO); assert(!connects && !g_slots[a].ps_pulse_active);
     vpad_slot_close(a);
     start(CONFIG_MODE_MERGE, 1, 0, 0); a = open_pad(1); vpad_check_user_rebind(CONFIG_MODE_MERGE); users = 2; vpad_check_user_rebind(CONFIG_MODE_MERGE); assert(connects == 2 && binds == 2);
     vpad_slot_close(a);
