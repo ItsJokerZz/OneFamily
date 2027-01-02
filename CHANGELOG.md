@@ -5,7 +5,7 @@ All notable changes to the OneFamily project are documented in this file.
 ## [Unreleased]
 
 ### Fixed
-- **DualShock 4 That Stops When Another Controller Joins or Leaves ([#157](https://github.com/ChiricoG/OneFamily/issues/157), [#76](https://github.com/ChiricoG/OneFamily/issues/76))**: OneFamily no longer calls `scePadSetConnection` in Auto and Secondary mode, and never calls it to disconnect. The call also silences the other controllers. Looking for them first did not work on FW 11.00 with nexHEN: none was found, when the DualSense joined and an hour later when its virtual controller was released. The PS4 still asks who uses a new controller, because adding the virtual controller is enough (@pedrond654, FW 14.00, [#152](https://github.com/ChiricoG/OneFamily/issues/152)). Checked with simulated controllers, to be confirmed on a console.
+- **DualShock 4 That Stops When Another Controller Joins or Leaves ([#157](https://github.com/ChiricoG/OneFamily/issues/157), [#76](https://github.com/ChiricoG/OneFamily/issues/76))**: OneFamily no longer calls `scePadSetConnection` in Auto and Secondary mode, and never calls it to disconnect. The call also silences the other controllers. Looking for them first did not work on FW 11.00 with nexHEN: the check let the call through when the DualSense joined, and again an hour later when its virtual controller was released. The PS4 still asks who uses a new controller, because adding the virtual controller is enough (@pedrond654, FW 14.00, [#152](https://github.com/ChiricoG/OneFamily/issues/152)). Checked with simulated controllers, to be confirmed on a console.
 
 ## [v1.4.0-beta8] - Pre-release (2027-01-02)
 
